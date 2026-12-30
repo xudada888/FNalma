@@ -1,0 +1,17 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "acme",
+  "version": "1.0.0",
+  "description": "Triage Acme incidents with repository guards and a thread checklist.",
+  "extensions": {
+    "ai.capy": {
+      "displayName": "Acme",
+      "icon": "icon.svg",
+      "hooks": "./hooks.ts",
+      "ui": "./ui.tsx",
+      "recipes": {
+        "acme": { "auth": { "registration": "discover" }, "connection": "member" }
+      }
+    }
+  }
+}
