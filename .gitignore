@@ -60,6 +60,7 @@ __pycache__/
 *.py[cod]
 
 # Build artifacts
+fnos/.build/
 bin/tui.mjs
 bin/server.mjs
 bin/*.worker.js

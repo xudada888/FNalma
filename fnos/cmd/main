@@ -1,0 +1,188 @@
+#!/bin/bash
+# Alma for fnOS: start, stop and status (full offline package).
+#
+# The package contains the official alma-server release and all bundled
+# agents for this architecture. Alma's server binds 127.0.0.1, so
+# app/proxy.mjs listens on $TRIM_SERVICE_PORT for LAN browsers.
+
+APP_DIR="${TRIM_APPDEST:-$(cd "$(dirname "$0")/.." && pwd)/target}"
+DATA_HOME="${TRIM_PKGHOME:-${HOME:-/tmp}}"
+VAR_DIR="${TRIM_PKGVAR:-${TMPDIR:-/tmp}/alma-var}"
+SERVICE_PORT="${TRIM_SERVICE_PORT:-23001}"
+UPSTREAM_PORT=$((SERVICE_PORT + 1))
+
+SERVER_DIR="$APP_DIR/server"
+NODE="$SERVER_DIR/runtime/node"
+PROXY="$APP_DIR/proxy.mjs"
+HEALTH="$APP_DIR/health.mjs"
+SERVER_PID="$VAR_DIR/alma-server.pid"
+PROXY_PID="$VAR_DIR/alma-proxy.pid"
+LOG_FILE="$VAR_DIR/alma-server.log"
+PROXY_LOG="$VAR_DIR/alma-proxy.log"
+
+fail() {
+    echo "$1"
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+        echo "$1" >"$TRIM_TEMP_LOGFILE"
+    fi
+}
+
+pid_alive() {
+    [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null
+}
+
+healthy() {
+    "$NODE" "$HEALTH" "$1" >/dev/null 2>&1
+}
+
+# The fnpack-built archive may not carry executable bits for every file
+# (fnpack on Windows stores them 0666). Restore the modes the server and the
+# agent binaries need, once per installed app version (a TRIM_APPVER-scoped
+# marker, so an upgrade re-runs this).  go-w strips world/group write from the
+# whole tree first so the installed JS cannot be modified by other users.
+prepare() {
+    mark="$VAR_DIR/.prepared-${TRIM_APPVER:-unknown}"
+    [ -f "$mark" ] && return 0
+
+    chmod -R go-w "$APP_DIR" 2>/dev/null || true
+
+    for f in "$SERVER_DIR/bin/alma-server" "$NODE" "$SERVER_DIR/go/alma-server" \
+        "$SERVER_DIR/resources/bun/bun" "$SERVER_DIR/resources/uv/uv" \
+        "$SERVER_DIR/resources/rtk/rtk" "$SERVER_DIR/resources/lark-cli/lark-cli" \
+        "$SERVER_DIR/resources/cli/alma"; do
+        [ -e "$f" ] && chmod +x "$f" 2>/dev/null
+    done
+    for f in "$APP_DIR/agents/node_modules/@anthropic-ai/claude-code-linux-"*/claude \
+        "$APP_DIR/agents/node_modules/@ampcode/cli-linux-"*/amp \
+        "$APP_DIR/agents/node_modules/opencode-linux-"*/bin/opencode \
+        "$APP_DIR/agents/native/"*/*; do
+        [ -f "$f" ] && chmod +x "$f" 2>/dev/null
+    done
+    if [ -d "$APP_DIR/agents/bin" ]; then
+        find "$APP_DIR/agents/bin" -type f -exec chmod 755 {} + 2>/dev/null
+    fi
+
+    if [ -x "$SERVER_DIR/bin/alma-server" ] && [ -x "$NODE" ]; then
+        touch "$mark" 2>/dev/null || true
+        return 0
+    fi
+    fail "Alma: 无法为内置服务器设置可执行权限（$SERVER_DIR）。请检查应用目录的属主/权限（应以 $TRIM_USERNAME 可写），然后重新启用应用。"
+    return 1
+}
+
+start() {
+    mkdir -p "$DATA_HOME" "$VAR_DIR" || {
+        fail "Alma: cannot create data directories under $DATA_HOME or $VAR_DIR."
+        return 1
+    }
+
+    if pid_alive "$SERVER_PID" && healthy "$UPSTREAM_PORT" && pid_alive "$PROXY_PID"; then
+        return 0
+    fi
+
+    prepare || return 1
+
+    if [ ! -x "$SERVER_DIR/bin/alma-server" ] || [ ! -x "$NODE" ]; then
+        fail "Alma: 内置的服务器运行时缺失（$SERVER_DIR），请重新安装应用。"
+        return 1
+    fi
+
+    export HOME="$DATA_HOME"
+    export ALMA_PORT="$UPSTREAM_PORT"
+    export ALMA_DATA_DIR="$DATA_HOME/.local/share/alma"
+    export ALMA_TOOL_APPROVAL="${ALMA_TOOL_APPROVAL:-auto}"
+    export PATH="$APP_DIR/agents/bin:$SERVER_DIR/runtime:$SERVER_DIR/resources/bun:$PATH"
+
+    if ! pid_alive "$SERVER_PID" || ! healthy "$UPSTREAM_PORT"; then
+        nohup "$SERVER_DIR/bin/alma-server" --port "$UPSTREAM_PORT" --data-dir "$ALMA_DATA_DIR" \
+            >>"$LOG_FILE" 2>&1 &
+        echo $! >"$SERVER_PID"
+    fi
+
+    i=0
+    while [ "$i" -lt 120 ]; do
+        if healthy "$UPSTREAM_PORT"; then
+            break
+        fi
+        if ! pid_alive "$SERVER_PID"; then
+            fail "Alma 启动失败，日志见 $LOG_FILE"
+            return 1
+        fi
+        sleep 0.5
+        i=$((i + 1))
+    done
+    if ! healthy "$UPSTREAM_PORT"; then
+        fail "Alma 在 60 秒内未就绪（端口 $UPSTREAM_PORT），日志见 $LOG_FILE"
+        return 1
+    fi
+
+    if ! pid_alive "$PROXY_PID"; then
+        ALMA_PROXY_PORT="$SERVICE_PORT" ALMA_UPSTREAM_PORT="$UPSTREAM_PORT" \
+            nohup "$NODE" "$PROXY" >>"$PROXY_LOG" 2>&1 &
+        echo $! >"$PROXY_PID"
+    fi
+
+    i=0
+    while [ "$i" -lt 40 ]; do
+        if healthy "$SERVICE_PORT"; then
+            return 0
+        fi
+        if ! pid_alive "$PROXY_PID"; then
+            fail "Alma 局域网代理启动失败，日志见 $PROXY_LOG"
+            return 1
+        fi
+        sleep 0.25
+        i=$((i + 1))
+    done
+    fail "Alma 局域网代理未在端口 $SERVICE_PORT 应答，日志见 $PROXY_LOG"
+    return 1
+}
+
+stop_pid() {
+    pid_file="$1"
+    if [ ! -f "$pid_file" ]; then
+        return 0
+    fi
+    pid="$(cat "$pid_file" 2>/dev/null)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        kill -TERM "$pid" 2>/dev/null
+        i=0
+        while [ "$i" -lt 40 ] && kill -0 "$pid" 2>/dev/null; do
+            sleep 0.25
+            i=$((i + 1))
+        done
+        if kill -0 "$pid" 2>/dev/null; then
+            kill -KILL "$pid" 2>/dev/null
+        fi
+    fi
+    rm -f "$pid_file"
+}
+
+stop() {
+    stop_pid "$PROXY_PID"
+    stop_pid "$SERVER_PID"
+    return 0
+}
+
+status() {
+    if pid_alive "$SERVER_PID" && healthy "$SERVICE_PORT"; then
+        return 0
+    fi
+    return 3
+}
+
+case "${1:-}" in
+    start)
+        start
+        ;;
+    stop)
+        stop
+        ;;
+    status)
+        status
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|status}" >&2
+        exit 1
+        ;;
+esac

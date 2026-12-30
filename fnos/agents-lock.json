@@ -1,0 +1,16 @@
+{
+  "@agentclientprotocol/codex-acp": "2.18.0",
+  "@ampcode/cli": "0.0.1798553379-ga9954a",
+  "@anthropic-ai/claude-code": "2.1.358",
+  "@deepseek-ai/dsh": "0.4.0-rc.2",
+  "@earendil-works/pi-coding-agent": "1.12.0",
+  "@google/gemini-cli": "0.74.1",
+  "@oh-my-pi/pi-coding-agent": "19.8.15",
+  "@openai/codex": "0.180.0",
+  "@xai-official/grok": "1.0.121",
+  "acp-extension-claude": "0.54.3",
+  "agy-acp": "0.5.2",
+  "command-code": "1.100.3",
+  "opencode-ai": "1.19.6",
+  "pi-acp": "0.0.36"
+}
