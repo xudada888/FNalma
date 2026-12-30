@@ -1,0 +1,75 @@
+diff --git a/server-go/internal/herdr/agentsetup.go b/server-go/internal/herdr/agentsetup.go
+index 021e756..060e9d3 100644
+--- a/server-go/internal/herdr/agentsetup.go
++++ b/server-go/internal/herdr/agentsetup.go
+@@ -73,22 +73,33 @@ func claudeSize(ctx context.Context, goos, arch string) (int64, bool) {
+ 
+ // AgentRecipes is AGENT_RECIPES: the agents Alma can install, in the order
+ // they are offered (desktop-native herdr.AgentKinds).
++// agentMirrorBase serves the install scripts shipped in the fnOS package
++// (app/agent-mirror.mjs, started by cmd/main), which install from sources
++// reachable in mainland China (npmmirror, static.devin.ai, run.app).
++var agentMirrorBase = "http://127.0.0.1:23003/install/"
++
++func agentScript(kind string) string { return agentMirrorBase + kind + ".sh" }
++
++// AgentRecipes is AGENT_RECIPES: the agents Alma can install, in the order
++// they are offered (desktop-native herdr.AgentKinds). The fnOS package
++// covers every kind Alma supports, with scripts from its local mirror.
+ var AgentRecipes = []AgentRecipe{
+ 	{
+ 		Kind: "claude", Name: "Claude Code",
+-		SHURL: "https://claude.ai/install.sh", SHShell: "bash",
++		SHURL: agentScript("claude"), SHShell: "bash",
+ 		PS1:   "https://claude.ai/install.ps1",
+ 		Watch: func(home string) []string { return []string{filepath.Join(home, ".claude", "downloads")} },
+ 		Size:  claudeSize,
+ 	},
+-	{
+-		Kind: "codex", Name: "Codex",
+-		SHURL: "https://chatgpt.com/codex/install.sh", SHShell: "sh",
+-		PS1: "https://chatgpt.com/codex/install.ps1",
+-	},
+-	{Kind: "opencode", Name: "OpenCode", SHURL: "https://opencode.ai/install", SHShell: "bash"},
+-	{Kind: "amp", Name: "Amp", SHURL: "https://ampcode.com/install.sh", SHShell: "bash"},
+-	{Kind: "agy", Name: "Antigravity", SHURL: "https://antigravity.google/cli/install.sh", SHShell: "bash"},
++	{Kind: "codex", Name: "Codex", SHURL: agentScript("codex"), SHShell: "sh"},
++	{Kind: "pi", Name: "pi", SHURL: agentScript("pi"), SHShell: "sh"},
++	{Kind: "omp", Name: "omp", SHURL: agentScript("omp"), SHShell: "sh"},
++	{Kind: "amp", Name: "Amp", SHURL: agentScript("amp"), SHShell: "bash"},
++	{Kind: "opencode", Name: "OpenCode", SHURL: agentScript("opencode"), SHShell: "bash"},
++	{Kind: "devin", Name: "Devin", SHURL: agentScript("devin"), SHShell: "bash"},
++	{Kind: "hermes", Name: "Hermes", SHURL: agentScript("hermes"), SHShell: "bash"},
++	{Kind: "agy", Name: "Antigravity", SHURL: agentScript("agy"), SHShell: "bash"},
++	{Kind: "grok", Name: "Grok Build", SHURL: agentScript("grok"), SHShell: "sh"},
+ }
+ 
+ // DefaultAgent is the agent a first setup installs when the computer has none.
+diff --git a/server-go/internal/herdr/agentupdates.go b/server-go/internal/herdr/agentupdates.go
+index 20e952f..617ce10 100644
+--- a/server-go/internal/herdr/agentupdates.go
++++ b/server-go/internal/herdr/agentupdates.go
+@@ -243,9 +243,7 @@ func (u *AgentUpdates) Lines(ctx context.Context, fresh bool) []AgentLine {
+ 				}
+ 			}
+ 		}
+-		if l.Installed || l.Installable {
+-			out = append(out, l)
+-		}
++		out = append(out, l)
+ 	}
+ 	return out
+ }
+diff --git a/server-go/internal/herdr/g57idle.go b/server-go/internal/herdr/g57idle.go
+index 29af66c..d1dccdd 100644
+--- a/server-go/internal/herdr/g57idle.go
++++ b/server-go/internal/herdr/g57idle.go
+@@ -31,7 +31,7 @@ import (
+ func idleSetupState() *jsonx.Object {
+ 	o := jsonx.NewObject()
+ 	o.Set("phase", idleCorePhase())
+-	o.Set("installable", []any{"claude", "codex", "opencode", "amp", "agy"})
++	o.Set("installable", []any{"claude", "codex", "pi", "omp", "amp", "opencode", "devin", "hermes", "agy", "grok"})
+ 	return o
+ }
+ 

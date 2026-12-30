@@ -5,8 +5,8 @@
 
 Checks the fnOS package contract (outer layout, manifest fields/copy,
 checksum, lifecycle scripts, config JSON, icons, UI entry, developer
-signature, checksums) and the full-offline payload (server + agents,
-architecture-specific ELF binaries, agent wrappers).
+signature, checksums) and the offline payload (official server runtime,
+architecture-specific ELF binaries, no bundled agents, registry env).
 """
 from __future__ import annotations
 
@@ -30,24 +30,6 @@ CMD_SCRIPTS = [
     "uninstall_callback",
     "config_init",
     "config_callback",
-]
-EXPECTED_AGENT_BINS = [
-    "acp-extension-claude",
-    "codex-acp",
-    "gemini",
-    "commandcode",
-    "dsh",
-    "agy-acp",
-    "pi-acp",
-    "pi",
-    "omp",
-    "codex",
-    "grok",
-    "claude",
-    "amp",
-    "opencode",
-    "agy",
-    "devin",
 ]
 ELF_MACHINE = {0x3E: "x86_64", 0xB7: "aarch64"}
 
@@ -158,8 +140,8 @@ def main() -> int:
                 bad(f"appname {m.get('appname')!r}")
             if not re.fullmatch(r"\d+\.\d+\.\d+", m.get("version", "")):
                 bad(f"version not semantic: {m.get('version')!r}")
-            if m.get("platform") not in ("x86", "arm"):
-                bad(f"platform must be x86 or arm in a per-arch offline package (got {m.get('platform')!r})")
+            if m.get("platform") not in ("x86", "arm", "all"):
+                bad(f"platform must be x86, arm or all (got {m.get('platform')!r})")
             if m.get("source") != "thirdparty":
                 bad(f"source {m.get('source')!r}")
             if not has_cjk(m.get("desc", "")):
@@ -180,7 +162,11 @@ def main() -> int:
             )
 
             platform = m.get("platform")
-            want_elf = "x86_64" if platform == "x86" else "aarch64"
+            want_arch = {
+                "x86": {"x64": "x86_64"},
+                "arm": {"arm64": "aarch64"},
+                "all": {"x64": "x86_64", "arm64": "aarch64"},
+            }.get(platform, {})
 
             app_tgz = outer.extractfile("app.tgz")
             tmp = tempfile.NamedTemporaryFile(delete=False)
@@ -231,25 +217,54 @@ def main() -> int:
                 ok(f"app.tgz roots: {roots}")
                 for required in (
                     "server",
-                    "agents",
                     "ui",
                     "config",
                     "proxy.mjs",
                     "health.mjs",
-                    "server/bin/alma-server",
-                    "server/runtime/node",
-                    "server/go/alma-server",
-                    "server/lib/server.mjs",
-                    "server/resources/web/index.html",
+                    "bin/alma-agents",
+                    "bin/alma-agents.mjs",
+                    "tools/npm/bin/npm-cli.js",
+                    "tools/npm/bin/npx-cli.js",
+                    "tools/npm/package.json",
+                    "agent-mirror.mjs",
+                    "agent-scripts/claude.sh",
+                    "agent-scripts/codex.sh",
+                    "agent-scripts/pi.sh",
+                    "agent-scripts/omp.sh",
+                    "agent-scripts/amp.sh",
+                    "agent-scripts/opencode.sh",
+                    "agent-scripts/grok.sh",
+                    "agent-scripts/devin.sh",
+                    "agent-scripts/hermes.sh",
+                    "agent-scripts/agy.sh",
                 ):
                     if required not in roots and required not in app_names:
                         bad(f"app.tgz missing {required}")
+                for server_arch in want_arch:
+                    for required in (
+                        f"server/{server_arch}/bin/alma-server",
+                        f"server/{server_arch}/runtime/node",
+                        f"server/{server_arch}/go/alma-server",
+                        f"server/{server_arch}/lib/server.mjs",
+                        f"server/{server_arch}/resources/web/index.html",
+                    ):
+                        if required not in app_names:
+                            bad(f"app.tgz missing {required}")
+                for entry in sorted(roots):
+                    if entry == "server":
+                        continue
+                    if entry.startswith("server"):
+                        bad(f"unexpected server path in app.tgz: {entry}")
+                bundled = sorted({n.split("/")[1] for n in app_names if n.startswith("server/") and len(n.split("/")) > 2})
+                if sorted(want_arch) != bundled:
+                    bad(f"app.tgz server architectures {bundled} != expected {sorted(want_arch)} for platform={platform}")
+                ok(f"app.tgz server architectures: {bundled} (platform={platform})")
 
-                for agent_bin in EXPECTED_AGENT_BINS:
-                    if f"agents/bin/{agent_bin}" not in app_names:
-                        bad(f"app.tgz missing agents/bin/{agent_bin}")
-                if not any(n.startswith("agents/node_modules/") for n in app_names):
-                    bad("app.tgz has no agents/node_modules")
+                agent_entries = sorted(n for n in app_names if n == "agents" or n.startswith("agents/"))
+                if agent_entries:
+                    bad(f"app.tgz must not bundle agents (found {len(agent_entries)} entries, e.g. {agent_entries[:3]})")
+                else:
+                    ok("app.tgz contains no bundled agents (installed from Alma UI)")
 
                 ui = json.loads(app.extractfile("ui/config").read().decode("utf-8"))
                 for entry_id, entry in ui.get(".url", {}).items():
@@ -261,29 +276,17 @@ def main() -> int:
                         bad(f"entry {entry_id} bad type")
                     ok(f"ui entry {entry_id}: type={entry.get('type')} port={entry.get('port')} url={entry.get('url')}")
 
-                head = app.extractfile("server/runtime/node").read(64)
-                if elf_machine(head) != want_elf:
-                    bad(f"server/runtime/node ELF machine {elf_machine(head)}, expected {want_elf}")
-                else:
-                    ok(f"server/runtime/node is {want_elf} (matches platform={platform})")
-
-                # every agents/bin wrapper target exists; wrap by node vs direct exec
-                for n in sorted(app_names):
-                    if n.startswith("agents/bin/") and app.getmember(n).isfile():
-                        body = app.extractfile(n).read().decode("utf-8", "replace")
-                        via_node = "server/runtime/node" in body
-                        for m2 in re.finditer(r'"\$here/\.\./([^"]+)"', body):
-                            parts: list[str] = []
-                            for p in ("agents/bin/../" + m2.group(1)).split("/"):
-                                if p == "..":
-                                    if parts:
-                                        parts.pop()
-                                elif p != ".":
-                                    parts.append(p)
-                            resolved = "/".join(parts)
-                            if resolved not in app_names:
-                                bad(f"wrapper {n} target missing: {resolved}")
-                ok("all agent wrappers resolve to files in app.tgz")
+                for server_arch, want_elf in want_arch.items():
+                    head = app.extractfile(f"server/{server_arch}/runtime/node").read(64)
+                    if elf_machine(head) != want_elf:
+                        bad(f"server/{server_arch}/runtime/node ELF machine {elf_machine(head)}, expected {want_elf}")
+                    else:
+                        ok(f"server/{server_arch}/runtime/node is {want_elf}")
+                    go_head = app.extractfile(f"server/{server_arch}/go/alma-server").read(64)
+                    if elf_machine(go_head) != want_elf:
+                        bad(f"server/{server_arch}/go/alma-server ELF machine {elf_machine(go_head)}, expected {want_elf}")
+                    else:
+                        ok(f"server/{server_arch}/go/alma-server is {want_elf}")
 
                 main_sh = outer.extractfile("cmd/main").read().decode("utf-8", "replace")
                 if "chmod" not in main_sh:
@@ -301,11 +304,6 @@ def main() -> int:
                     "$SERVER_DIR/resources/rtk/rtk",
                     "$SERVER_DIR/resources/lark-cli/lark-cli",
                     "$SERVER_DIR/resources/cli/alma",
-                    "@anthropic-ai/claude-code-linux-",
-                    "@ampcode/cli-linux-",
-                    "opencode-linux-",
-                    "agents/native/",
-                    "agents/bin",
                 ):
                     if path_marker not in main_sh:
                         bad(f"cmd/main prepare() does not chmod {path_marker}")
@@ -313,7 +311,30 @@ def main() -> int:
                     bad("cmd/main does not reference the bundled server")
                 if 'prepare || return 1' not in main_sh:
                     bad("cmd/main does not abort when prepare() fails")
-                ok("cmd/main prepare(): per-TRIM_APPVER marker, go-w, chmods every server/agent binary, aborts on failure")
+                ok("cmd/main prepare(): per-TRIM_APPVER marker, go-w, chmods every server binary, aborts on failure")
+                if "agent-mirror" not in main_sh:
+                    bad("cmd/main does not start the local agent install-script mirror")
+                for server_arch in want_arch:
+                    go_blob = app.extractfile(f"server/{server_arch}/go/alma-server").read()
+                    if b"127.0.0.1:23003/install/" not in go_blob:
+                        bad(f"server/{server_arch}/go/alma-server is not the patched build (no local agent mirror URL)")
+                ok("Go server carries the patched AgentRecipes pointing at the local agent-script mirror")
+                for marker in ("uname -m", "x86_64", "aarch64", "server/${SERVER_ARCH"):
+                    if marker not in main_sh:
+                        bad(f"cmd/main does not select the runtime by CPU architecture (missing {marker})")
+                ok("cmd/main selects server/<arch> from uname -m (x86_64->x64, aarch64->arm64)")
+                if "agents/node_modules" in main_sh or "agents/bin" in main_sh:
+                    bad("cmd/main prepare() still chmods bundled agents, which are no longer shipped")
+                for marker in ("registry.npmmirror.com", "NPM_CONFIG_REGISTRY"):
+                    if marker not in main_sh:
+                        bad(f"cmd/main does not export the npmmirror registry for agent installs: {marker}")
+                ok("cmd/main exports NPM_CONFIG_REGISTRY=https://registry.npmmirror.com for UI agent installs")
+                for marker in ("NPM_CONFIG_PREFIX", "NPM_CONFIG_PREFIX/bin", "tools/npm/bin", "bin/alma-agents"):
+                    if marker not in main_sh:
+                        bad(f"cmd/main does not wire the bundled npm / alma-agents installer: {marker}")
+                if "alma-agents" not in app_names and "bin/alma-agents" not in app_names:
+                    bad("app.tgz missing bin/alma-agents")
+                ok("bundled npm + alma-agents helper are on PATH via cmd/main (npm/npx for ACP agents too)")
 
                 for big in ("bootstrap.sh",):
                     if big in app_names:

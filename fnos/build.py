@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""Build a complete offline Alma fnOS (飞牛 NAS) .fpk for one architecture.
+"""Build an offline Alma fnOS (飞牛 NAS) .fpk.
 
-    python3 fnos/build.py --arch x86
-    python3 fnos/build.py --arch arm
+    python3 fnos/build.py --arch all     # one universal package (platform=all, both runtimes)
+    python3 fnos/build.py --arch x86     # x86_64 only (platform=x86)
+    python3 fnos/build.py --arch arm     # aarch64 only (platform=arm)
 
-The package contains the official, unmodified alma-server Linux release for
-the chosen architecture plus every agent Alma officially supports (its
-node_modules and native CLIs), so the NAS needs no network after install.
-Two packages are produced (platform=x86 and platform=arm); pick the one for
-the NAS CPU. Both are signed with the fnOS developer certificate.
+The package contains the official, unmodified alma-server Linux release(s)
+(runtime, server and Web UI), so the NAS needs no network to run; agents are
+installed by the user from Alma's UI (npm-based agents default to the
+npmmirror registry exported by cmd/main). The "all" package carries both
+server/x64 and server/arm64 and cmd/main picks one with `uname -m`.
+Signed with the fnOS developer certificate.
 
-Output: fnos/dist/alma-<version>-<x86|arm>.fpk
+Output: fnos/dist/alma-<version>-<x86|arm|all>.fpk
 
 Environment:
-    NPM_REGISTRY        npm registry used to install agents (default https://registry.npmmirror.com)
     ALMA_GH_MIRROR      GitHub release mirror prefix for the server tarball (default https://ghproxy.net/ )
     FNPACK_BIN          fnpack binary (default: PATH, then ~/.capy/work/dl/fnpack-1.3.4.exe)
     FNOS_SIGN_KEY       signing key file (default ~/.capy/work/fnos-signing/developer.key)
@@ -45,51 +46,9 @@ GH_MIRROR = "https://ghproxy.net/"
 SERVER_URL = "https://github.com/yetone/alma-releases/releases/download/v{version}/alma-server-{version}-linux-{arch}.tar.gz"
 
 ARCHES = {
-    "x86": {"platform": "x86", "server": "x64", "cpu": "x64"},
-    "arm": {"platform": "arm", "server": "arm64", "cpu": "arm64"},
-}
-
-# bin wrappers written into agents/bin
-NODE_BINS = {
-    "acp-extension-claude": "acp-extension-claude/dist/index.js",
-    "codex-acp": "@agentclientprotocol/codex-acp/dist/index.js",
-    "gemini": "@google/gemini-cli/bundle/gemini.js",
-    "commandcode": "command-code/dist/index.mjs",
-    "command-code": "command-code/dist/index.mjs",
-    "dsh": "@deepseek-ai/dsh/lib/bin.js",
-    "agy-acp": "agy-acp/dist/main.js",
-    "pi-acp": "pi-acp/dist/index.js",
-    "pi": "@earendil-works/pi-coding-agent/dist/bundle/cli.js",
-    "omp": "@oh-my-pi/pi-coding-agent/dist/cli.js",
-    "codex": "@openai/codex/bin/codex.js",
-    "grok": "@xai-official/grok/bin/grok",
-}
-
-NATIVE_BINS = {
-    "claude": "@anthropic-ai/claude-code-linux-{cpu}/claude",
-    "amp": "@ampcode/cli-linux-{cpu}/amp",
-    "opencode": "opencode-linux-{cpu}/bin/opencode",
-}
-
-# packages npm skips on Windows because their libc is only known on Linux
-LIBC_PACKAGES = [
-    ("@anthropic-ai/claude-code-linux-{cpu}", "@anthropic-ai/claude-code"),
-    ("@ampcode/cli-linux-{cpu}", "@ampcode/cli"),
-]
-
-NATIVE_DOWNLOADS = {
-    "agy": {
-        "binary": "antigravity",
-        "manifest": {
-            "x64": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json",
-            "arm64": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json",
-        },
-    },
-    "devin": {
-        "binary": "devin",
-        "manifest": "https://static.devin.ai/cli/current/manifest.json",
-        "platform": {"x64": "x86_64-unknown-linux", "arm64": "aarch64-unknown-linux"},
-    },
+    "x86": {"platform": "x86", "servers": ["x64"]},
+    "arm": {"platform": "arm", "servers": ["arm64"]},
+    "all": {"platform": "all", "servers": ["x64", "arm64"]},
 }
 
 
@@ -160,18 +119,6 @@ def extract_tar(tar_path: str, dest: str, strip: int = 0, modes: dict | None = N
                 modes[rel] = m.mode & 0o777
 
 
-def find_npm() -> str:
-    npm = shutil.which("npm")
-    if not npm:
-        # the previous build ran Node from a local download
-        guess = os.path.expanduser("~/.capy/work/node/node-v22.12.0-win-x64")
-        for cand in (os.path.join(guess, "npm.cmd"), os.path.join(guess, "npm")):
-            if os.path.exists(cand):
-                return cand
-        raise SystemExit("npm was not found on PATH")
-    return npm
-
-
 def find_fnpack() -> str:
     candidate = os.environ.get("FNPACK_BIN") or shutil.which("fnpack")
     if not candidate:
@@ -196,135 +143,6 @@ def sign_paths() -> tuple[str, str] | None:
     return None
 
 
-def load_agent_versions() -> dict[str, str]:
-    lock = os.path.join(FNOS, "agents-lock.json")
-    if os.path.exists(lock):
-        with open(lock, encoding="utf-8") as f:
-            return json.load(f)
-    raise SystemExit("fnos/agents-lock.json missing; run a build to resolve latest versions first")
-
-
-def install_agents(cpu: str, agents_dir: str, versions: dict[str, str]) -> None:
-    marker = os.path.join(agents_dir, ".installed-" + cpu)
-    if os.path.exists(marker):
-        log(f"  agents already installed in {agents_dir}")
-        return
-    os.makedirs(agents_dir, exist_ok=True)
-    with open(os.path.join(agents_dir, "package.json"), "w", encoding="utf-8", newline="\n") as f:
-        json.dump({"name": "alma-fnos-agents", "private": True, "dependencies": versions}, f, indent=2)
-
-    npm = find_npm()
-    registry = os.environ.get("NPM_REGISTRY", NPM_REGISTRY)
-    log(f"  npm install ({cpu}) from {registry} into {agents_dir}")
-    subprocess.run(
-        [
-            npm,
-            "install",
-            "--registry",
-            registry,
-            "--os=linux",
-            f"--cpu={cpu}",
-            "--ignore-scripts",
-            "--no-audit",
-            "--no-fund",
-            "--loglevel=error",
-        ],
-        cwd=agents_dir,
-        check=True,
-    )
-    node_modules = os.path.join(agents_dir, "node_modules")
-    for tmpl, parent in LIBC_PACKAGES:
-        pkg = tmpl.format(cpu=cpu)
-        pkg_dir = os.path.join(node_modules, *pkg.split("/"))
-        if os.path.isdir(pkg_dir) and os.listdir(pkg_dir):
-            continue
-        version = versions.get(parent)
-        spec = f"{pkg}@{version}" if version else pkg
-        log(f"  npm pack {spec}")
-        pack = subprocess.run(
-            [npm, "pack", "--registry", registry, "--loglevel=error", spec],
-            cwd=agents_dir,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        tgz = pack.stdout.strip().splitlines()[-1].strip()
-        shutil.rmtree(pkg_dir, ignore_errors=True)
-        extract_tar(os.path.join(agents_dir, tgz), pkg_dir, strip=1)
-        os.remove(os.path.join(agents_dir, tgz))
-    open(marker, "w").close()
-
-
-def copy_or_fetch_native(cpu: str, agents_dir: str) -> None:
-    """agy / devin native CLIs: reuse old cache if present, else download."""
-    native_dest = os.path.join(agents_dir, "native")
-    old_root = os.path.join(BUILD, "agents", cpu, "native")
-    os.makedirs(native_dest, exist_ok=True)
-    for name, spec in NATIVE_DOWNLOADS.items():
-        dest_dir = os.path.join(native_dest, name)
-        dest = os.path.join(dest_dir, name)
-        if os.path.exists(dest):
-            continue
-        cached = os.path.join(old_root, name, name)
-        if os.path.exists(cached):
-            log(f"  reusing cached {name} ({cpu})")
-            os.makedirs(dest_dir, exist_ok=True)
-            shutil.copy2(cached, dest)
-            continue
-        manifest_url = spec["manifest"]
-        if isinstance(manifest_url, dict):
-            manifest_url = manifest_url[cpu]
-        try:
-            info = http_json(manifest_url)
-            url = info["platforms"][spec["platform"][cpu]]["url"] if "platforms" in info else info["url"]
-            tgz = os.path.join(dest_dir, name + ".tar.gz")
-            os.makedirs(dest_dir, exist_ok=True)
-            download([url], tgz)
-            tmp_dir = os.path.join(dest_dir, "extract")
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-            os.makedirs(tmp_dir)
-            extract_tar(tgz, tmp_dir)
-            wanted = spec.get("binary", name)
-            found = None
-            for root, _dirs, files in os.walk(tmp_dir):
-                if wanted in files:
-                    found = os.path.join(root, wanted)
-                    break
-            if found:
-                shutil.move(found, dest)
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-            os.remove(tgz)
-        except Exception as exc:  # noqa: BLE001
-            log(f"  WARNING: could not fetch native agent {name}: {exc}")
-
-
-def write_wrappers(cpu: str, agents_dir: str) -> None:
-    bin_dir = os.path.join(agents_dir, "bin")
-    os.makedirs(bin_dir, exist_ok=True)
-    for name, rel in NODE_BINS.items():
-        with open(os.path.join(bin_dir, name), "w", encoding="utf-8", newline="\n") as f:
-            f.write(
-                "#!/bin/sh\n"
-                'here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
-                f'exec "$here/../../server/runtime/node" "$here/../node_modules/{rel}" "$@"\n'
-            )
-    for name, rel in NATIVE_BINS.items():
-        with open(os.path.join(bin_dir, name), "w", encoding="utf-8", newline="\n") as f:
-            f.write(
-                "#!/bin/sh\n"
-                'here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
-                f'exec "$here/../node_modules/{rel.format(cpu=cpu)}" "$@"\n'
-            )
-    for name in NATIVE_DOWNLOADS:
-        if os.path.exists(os.path.join(agents_dir, "native", name, name)):
-            with open(os.path.join(bin_dir, name), "w", encoding="utf-8", newline="\n") as f:
-                f.write(
-                    "#!/bin/sh\n"
-                    'here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
-                    f'exec "$here/../native/{name}/{name}" "$@"\n'
-                )
-
-
 def render(template_path: str, replacements: dict[str, str]) -> str:
     with open(template_path, encoding="utf-8") as f:
         text = f.read()
@@ -335,10 +153,10 @@ def render(template_path: str, replacements: dict[str, str]) -> str:
 
 def build_arch(arch: str, version: str) -> str:
     spec = ARCHES[arch]
-    cpu = spec["cpu"]
     platform = spec["platform"]
+    servers = spec["servers"]
     stage = os.path.join(BUILD, arch + "-full", "stage")
-    log(f"== Building complete offline Alma {version} for fnOS {platform} ({cpu})")
+    log(f"== Building offline Alma {version} for fnOS platform={platform} ({', '.join(servers)})")
     if os.path.isdir(stage):
         shutil.rmtree(stage)
     for d in ("app", "cmd", "config", "wizard"):
@@ -356,6 +174,18 @@ def build_arch(arch: str, version: str) -> str:
     shutil.copytree(os.path.join(FNOS, "app", "ui"), os.path.join(stage, "app", "ui"))
     for f in ("proxy.mjs", "health.mjs"):
         shutil.copy2(os.path.join(FNOS, "app", f), os.path.join(stage, "app", f))
+    # domestic agent installer + bundled npm (no npm in the official runtime)
+    shutil.copytree(os.path.join(FNOS, "app", "bin"), os.path.join(stage, "app", "bin"))
+    for name in os.listdir(os.path.join(stage, "app", "bin")):
+        os.chmod(os.path.join(stage, "app", "bin", name), 0o755)
+    shutil.copytree(os.path.join(FNOS, "app", "tools"), os.path.join(stage, "app", "tools"))
+    # local mirror of the agent install scripts (patched Go server fetches these)
+    shutil.copy2(os.path.join(FNOS, "app", "agent-mirror.mjs"), os.path.join(stage, "app", "agent-mirror.mjs"))
+    shutil.copytree(os.path.join(FNOS, "app", "agent-scripts"), os.path.join(stage, "app", "agent-scripts"))
+    for name in ("npm", "npx"):
+        p = os.path.join(stage, "app", "tools", "npm", "bin", name)
+        if os.path.exists(p):
+            os.chmod(p, 0o755)
 
     # manifest + ui entry
     manifest = render(
@@ -368,20 +198,18 @@ def build_arch(arch: str, version: str) -> str:
     with open(os.path.join(stage, "app", "ui", "config"), "w", encoding="utf-8", newline="\n") as f:
         f.write(ui)
 
-    # official server release (unmodified)
-    server_dir = os.path.join(stage, "app", "server")
-    os.makedirs(server_dir, exist_ok=True)
-    tarball = server_tarball(version, spec["server"])
-    log(f"  extracting {tarball}")
-    extract_tar(tarball, server_dir, strip=1)
-
-    # agents
-    versions = load_agent_versions()
-    agents_dir = os.path.join(BUILD, "agents-" + version, cpu)
-    install_agents(cpu, agents_dir, versions)
-    copy_or_fetch_native(cpu, agents_dir)
-    write_wrappers(cpu, agents_dir)
-    shutil.copytree(agents_dir, os.path.join(stage, "app", "agents"), dirs_exist_ok=True)
+    # official server release(s) (unmodified), one directory per CPU
+    for server_arch in servers:
+        server_dir = os.path.join(stage, "app", "server", server_arch)
+        os.makedirs(server_dir, exist_ok=True)
+        tarball = server_tarball(version, server_arch)
+        log(f"  extracting {tarball} -> {server_dir}")
+        extract_tar(tarball, server_dir, strip=1)
+        # patched Go server (all agents installable from domestic sources)
+        patched = os.path.join(BUILD, "patched", f"alma-server-linux-{server_arch}")
+        if os.path.exists(patched):
+            shutil.copy2(patched, os.path.join(server_dir, "go", "alma-server"))
+            log(f"  replaced go/alma-server with patched build ({patched})")
 
     # fnpack build + signature
     fnpack = find_fnpack()
@@ -418,7 +246,7 @@ def build_arch(arch: str, version: str) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build complete offline Alma fnOS .fpk packages")
-    parser.add_argument("--arch", choices=["x86", "arm"], required=True)
+    parser.add_argument("--arch", choices=["x86", "arm", "all"], required=True)
     parser.add_argument("--version", default=os.environ.get("ALMA_VERSION", DEFAULT_VERSION))
     args = parser.parse_args()
     build_arch(args.arch, args.version)

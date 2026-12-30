@@ -1,0 +1,5 @@
+#!/bin/sh
+# alma-agents: list and install the coding agents Alma supports, from
+# npmmirror (China-direct) and other reachable sources.
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec node "$here/alma-agents.mjs" "$@"

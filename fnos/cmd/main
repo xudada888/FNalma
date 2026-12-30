@@ -1,9 +1,10 @@
 #!/bin/bash
-# Alma for fnOS: start, stop and status (full offline package).
+# Alma for fnOS: start, stop and status (offline package).
 #
-# The package contains the official alma-server release and all bundled
-# agents for this architecture. Alma's server binds 127.0.0.1, so
-# app/proxy.mjs listens on $TRIM_SERVICE_PORT for LAN browsers.
+# The package contains the official alma-server release for both x86_64 and
+# aarch64 (server/x64, server/arm64); this script picks the one matching the
+# NAS CPU. Agents are installed from Alma's UI. Alma's server binds 127.0.0.1,
+# so app/proxy.mjs listens on $TRIM_SERVICE_PORT for LAN browsers.
 
 APP_DIR="${TRIM_APPDEST:-$(cd "$(dirname "$0")/.." && pwd)/target}"
 DATA_HOME="${TRIM_PKGHOME:-${HOME:-/tmp}}"
@@ -11,12 +12,20 @@ VAR_DIR="${TRIM_PKGVAR:-${TMPDIR:-/tmp}/alma-var}"
 SERVICE_PORT="${TRIM_SERVICE_PORT:-23001}"
 UPSTREAM_PORT=$((SERVICE_PORT + 1))
 
-SERVER_DIR="$APP_DIR/server"
+HOST_ARCH="$(uname -m)"
+case "$HOST_ARCH" in
+    x86_64|amd64) SERVER_ARCH=x64 ;;
+    aarch64|arm64) SERVER_ARCH=arm64 ;;
+    *) SERVER_ARCH="" ;;
+esac
+SERVER_DIR="$APP_DIR/server/${SERVER_ARCH:-unknown}"
 NODE="$SERVER_DIR/runtime/node"
 PROXY="$APP_DIR/proxy.mjs"
 HEALTH="$APP_DIR/health.mjs"
 SERVER_PID="$VAR_DIR/alma-server.pid"
 PROXY_PID="$VAR_DIR/alma-proxy.pid"
+MIRROR_PID="$VAR_DIR/alma-agent-mirror.pid"
+MIRROR_LOG="$VAR_DIR/alma-agent-mirror.log"
 LOG_FILE="$VAR_DIR/alma-server.log"
 PROXY_LOG="$VAR_DIR/alma-proxy.log"
 
@@ -36,8 +45,8 @@ healthy() {
 }
 
 # The fnpack-built archive may not carry executable bits for every file
-# (fnpack on Windows stores them 0666). Restore the modes the server and the
-# agent binaries need, once per installed app version (a TRIM_APPVER-scoped
+# (fnpack on Windows stores them 0666). Restore the modes the server binaries
+# need, once per installed app version (a TRIM_APPVER-scoped
 # marker, so an upgrade re-runs this).  go-w strips world/group write from the
 # whole tree first so the installed JS cannot be modified by other users.
 prepare() {
@@ -49,19 +58,11 @@ prepare() {
     for f in "$SERVER_DIR/bin/alma-server" "$NODE" "$SERVER_DIR/go/alma-server" \
         "$SERVER_DIR/resources/bun/bun" "$SERVER_DIR/resources/uv/uv" \
         "$SERVER_DIR/resources/rtk/rtk" "$SERVER_DIR/resources/lark-cli/lark-cli" \
-        "$SERVER_DIR/resources/cli/alma"; do
+        "$SERVER_DIR/resources/cli/alma" \
+        "$APP_DIR/tools/npm/bin/npm" "$APP_DIR/tools/npm/bin/npx" \
+        "$APP_DIR/bin/alma-agents"; do
         [ -e "$f" ] && chmod +x "$f" 2>/dev/null
     done
-    for f in "$APP_DIR/agents/node_modules/@anthropic-ai/claude-code-linux-"*/claude \
-        "$APP_DIR/agents/node_modules/@ampcode/cli-linux-"*/amp \
-        "$APP_DIR/agents/node_modules/opencode-linux-"*/bin/opencode \
-        "$APP_DIR/agents/native/"*/*; do
-        [ -f "$f" ] && chmod +x "$f" 2>/dev/null
-    done
-    if [ -d "$APP_DIR/agents/bin" ]; then
-        find "$APP_DIR/agents/bin" -type f -exec chmod 755 {} + 2>/dev/null
-    fi
-
     if [ -x "$SERVER_DIR/bin/alma-server" ] && [ -x "$NODE" ]; then
         touch "$mark" 2>/dev/null || true
         return 0
@@ -80,6 +81,11 @@ start() {
         return 0
     fi
 
+    if [ -z "$SERVER_ARCH" ]; then
+        fail "Alma: 不支持此 CPU 架构（$HOST_ARCH），本应用仅支持 x86_64 与 aarch64。"
+        return 1
+    fi
+
     prepare || return 1
 
     if [ ! -x "$SERVER_DIR/bin/alma-server" ] || [ ! -x "$NODE" ]; then
@@ -91,7 +97,11 @@ start() {
     export ALMA_PORT="$UPSTREAM_PORT"
     export ALMA_DATA_DIR="$DATA_HOME/.local/share/alma"
     export ALMA_TOOL_APPROVAL="${ALMA_TOOL_APPROVAL:-auto}"
-    export PATH="$APP_DIR/agents/bin:$SERVER_DIR/runtime:$SERVER_DIR/resources/bun:$PATH"
+    export NPM_CONFIG_REGISTRY="${NPM_CONFIG_REGISTRY:-https://registry.npmmirror.com}"
+    export npm_config_registry="$NPM_CONFIG_REGISTRY"
+    export NPM_CONFIG_PREFIX="${NPM_CONFIG_PREFIX:-$DATA_HOME/.npm-global}"
+    export npm_config_prefix="$NPM_CONFIG_PREFIX"
+    export PATH="$SERVER_DIR/runtime:$SERVER_DIR/resources/bun:$APP_DIR/tools/npm/bin:$APP_DIR/bin:$NPM_CONFIG_PREFIX/bin:$DATA_HOME/.local/bin:$DATA_HOME/.bun/bin:$PATH"
 
     if ! pid_alive "$SERVER_PID" || ! healthy "$UPSTREAM_PORT"; then
         nohup "$SERVER_DIR/bin/alma-server" --port "$UPSTREAM_PORT" --data-dir "$ALMA_DATA_DIR" \
@@ -120,6 +130,11 @@ start() {
         ALMA_PROXY_PORT="$SERVICE_PORT" ALMA_UPSTREAM_PORT="$UPSTREAM_PORT" \
             nohup "$NODE" "$PROXY" >>"$PROXY_LOG" 2>&1 &
         echo $! >"$PROXY_PID"
+    fi
+
+    if ! pid_alive "$MIRROR_PID"; then
+        nohup "$NODE" "$APP_DIR/agent-mirror.mjs" >>"$MIRROR_LOG" 2>&1 &
+        echo $! >"$MIRROR_PID"
     fi
 
     i=0
@@ -160,6 +175,7 @@ stop_pid() {
 
 stop() {
     stop_pid "$PROXY_PID"
+    stop_pid "$MIRROR_PID"
     stop_pid "$SERVER_PID"
     return 0
 }
