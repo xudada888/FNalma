@@ -1,0 +1,17 @@
+[
+  {
+    "stepTitle": "卸载 Capy",
+    "items": [
+      {
+        "type": "radio",
+        "field": "wizard_keep_userdata",
+        "label": "是否保留用户数据（登录状态与配置）",
+        "initValue": "keep",
+        "options": [
+          { "label": "保留用户数据（重新安装后可继续使用）", "value": "keep" },
+          { "label": "删除全部用户数据", "value": "delete" }
+        ]
+      }
+    ]
+  }
+]

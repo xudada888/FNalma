@@ -1,0 +1,9 @@
+# 本地构建产物与二进制 payload（不入库）
+__pycache__/
+*.pyc
+build/
+dist/
+dl/
+extract/
+app/runtime/payload/
+tools/bin/

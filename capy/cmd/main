@@ -1,0 +1,173 @@
+#!/bin/bash
+# Capy for fnOS（飞牛适配版）生命周期脚本
+#  用法：main start | stop | status
+#  退出码：start/stop 0 成功 1 失败；status 0 运行中 / 3 未运行 / 1 异常
+# 目录约定：
+#   TRIM_APPDEST 程序目录（本应用被解包到 target/）
+#   TRIM_PKGVAR  运行时数据：解包出的 sysroot / 桌面端、pid、日志（$TRIM_PKGVAR/gui）
+#   TRIM_PKGHOME 用户数据：Capy 的配置与登录状态（$TRIM_PKGHOME/data），卸载默认保留
+# 端口协商：由 gui/start.sh 统一写盘（$TRIM_PKGVAR/gui/ports.env），
+#   gateway 启动时读取同一文件；本脚本不做任何端口猜测。
+set -u
+
+APPNAME="${TRIM_APPNAME:-capy}"
+APPDEST="${TRIM_APPDEST:-}"
+PKGVAR="${TRIM_PKGVAR:-}"
+PKGHOME="${TRIM_PKGHOME:-$PKGVAR/home}"
+VER="${TRIM_APPVER:-0.14.1}"
+GUI="$APPDEST/runtime/gui"
+RUNTIME_DIR="$PKGVAR/runtime"
+STATE_DIR="$PKGVAR/gui"
+DATA_DIR="$PKGHOME/data"
+BOOTSTRAP_MARK="$RUNTIME_DIR/bootstrap.done"
+PREPARE_MARK="$PKGVAR/.prepared-$VER"
+TEMPFILE="${TRIM_TEMP_LOGFILE:-/dev/null}"
+
+fail() {
+  printf '%s\n' "$1" > "$TEMPFILE" 2>/dev/null || true
+  exit 1
+}
+
+if [ -z "$APPDEST" ] || [ -z "$PKGVAR" ] || [ ! -f "$GUI/start.sh" ]; then
+  fail "应用文件缺失：未找到 Capy 运行组件，请在应用中心重新安装 Capy。"
+fi
+
+mkdir -p "$STATE_DIR" "$RUNTIME_DIR" "$DATA_DIR" "$PKGHOME/home" 2>/dev/null || \
+  fail "无法创建 Capy 运行目录（$PKGVAR）。请检查存储空间与目录权限。"
+
+export CAPY_GW_PREFIX="/app/$APPNAME"
+export CAPY_GW_BIND="${CAPY_GW_BIND:-0.0.0.0}"
+# 默认不暴露裸端口：入口走 fnOS 统一网关 app.sock（CAPY_GW_SOCK=app.sock by common.sh）
+export CAPY_GW_PORT="${CAPY_GW_PORT:-}"
+export CAPY_STATE_DIR="$STATE_DIR"
+export CAPY_DATA_DIR="$DATA_DIR"
+export CAPY_SCREEN="${CAPY_SCREEN:-1600x1000x24}"
+export CAPY_APP_ARGS="--no-sandbox --disable-gpu --disable-dev-shm-usage --password-store=basic --lang=zh-CN"
+export CAPY_RUN_USER="${TRIM_USERNAME:-}"
+export CAPY_DISPLAY_NUM="${CAPY_DISPLAY_NUM:-99}"
+
+if [ -f "$RUNTIME_DIR/launch-path" ]; then
+  CAPY_APP_BIN="$(cat "$RUNTIME_DIR/launch-path" 2>/dev/null)"
+  export CAPY_APP_BIN
+fi
+
+# ---------------------------------------------------------------------------
+# 打包环境（Windows 上的 fnpack）可能丢失可执行位：按版本打一次补丁标记。
+# 只给真正需要的文件补 +x（脚本与 ELF，深度 ≤3 覆盖 drive-fuse/kappu-linux），
+# 全部成功后才写标记；然后去掉组/其他写权限。
+# ---------------------------------------------------------------------------
+chmod_elf_deep() {
+  local dir="$1" f magic rc=0
+  [ -d "$dir" ] || return 0
+  while IFS= read -r -d '' f; do
+    [ -x "$f" ] && continue
+    magic="$(head -c 4 -- "$f" 2>/dev/null | tr -d '\000' || true)"
+    if [ "$magic" = $'\177ELF' ]; then
+      chmod +x -- "$f" 2>/dev/null || rc=1
+    fi
+  done < <(find "$dir" -maxdepth 3 -type f -print0 2>/dev/null)
+  return $rc
+}
+
+prepare() {
+  local ok=1 f
+  [ -f "$PREPARE_MARK" ] && return 0
+  for f in "$APPDEST/runtime/deploy.sh" "$GUI"/*.sh "$GUI/gateway.py" \
+           "$APPDEST/runtime/deb_extract.py" "$APPDEST/runtime/tar_xz_extract.py"; do
+    if [ -f "$f" ]; then
+      chmod +x "$f" 2>/dev/null || ok=0
+    fi
+  done
+  if [ -d "$RUNTIME_DIR/capy" ]; then
+    chmod_elf_deep "$RUNTIME_DIR/capy" || ok=0
+  fi
+  for f in "$GUI/start.sh" "$APPDEST/runtime/deploy.sh" "$APPDEST/runtime/gui/gateway.py"; do
+    if [ -f "$f" ] && [ ! -x "$f" ]; then ok=0; fi
+  done
+  chmod -R go-w "$APPDEST/runtime" 2>/dev/null || true
+  if [ "$ok" = "1" ]; then
+    : > "$PREPARE_MARK" 2>/dev/null || true
+  fi
+  return 0
+}
+
+bootstrap_ready() {
+  [ -f "$BOOTSTRAP_MARK" ] || return 1
+  [ -f "$RUNTIME_DIR/launch-path" ] || return 1
+  [ -f "$RUNTIME_DIR/sysroot/.ready" ] || return 1
+  local bin
+  bin="$(cat "$RUNTIME_DIR/launch-path" 2>/dev/null)"
+  [ -n "$bin" ] && [ -x "$bin" ] || return 1
+  return 0
+}
+
+do_bootstrap() {
+  local rc
+  bash "$APPDEST/runtime/deploy.sh" >/dev/null 2>&1
+  rc=$?
+  if [ $rc -ne 0 ]; then
+    if [ ! -s "$TEMPFILE" ] 2>/dev/null; then
+      fail "Capy 首次启动部署失败（离线解包运行环境出错）。详细日志：/tmp/capy-install.log 与 $PKGVAR/logs/install.log"
+    fi
+    return 1
+  fi
+  : > "$BOOTSTRAP_MARK" 2>/dev/null || true
+  if [ -f "$RUNTIME_DIR/launch-path" ]; then
+    CAPY_APP_BIN="$(cat "$RUNTIME_DIR/launch-path" 2>/dev/null)"
+    export CAPY_APP_BIN
+  fi
+  return 0
+}
+
+do_start() {
+  prepare
+  # 已在跑（含 gateway + socket）才允许早退，且早退前先过一次真实健康检查；
+  # 健康检查不过（如 gateway/websockify 掉了）则整栈重启，绝不带着半死栈早退。
+  if bash "$GUI/status.sh" >/dev/null 2>&1; then
+    if bash "$GUI/healthcheck.sh" >/dev/null 2>&1; then
+      return 0
+    fi
+    bash "$GUI/stop.sh" >/dev/null 2>&1 || true
+  fi
+
+  if ! bootstrap_ready; then
+    do_bootstrap || return 1
+    prepare
+  fi
+
+  if [ -z "${CAPY_APP_BIN:-}" ] || [ ! -x "$CAPY_APP_BIN" ] || [ ! -f "$RUNTIME_DIR/sysroot/.ready" ]; then
+    fail "Capy 运行环境尚未准备好（首次启动部署未完成）。请在应用中心停止后重新启动 Capy；详细日志：/tmp/capy-install.log"
+  fi
+
+  local out rc detail
+  out="$(bash "$GUI/start.sh" 2>&1)"
+  rc=$?
+  if [ $rc -ne 0 ]; then
+    detail="$(printf '%s\n' "$out" | tail -n 2 | tr '\n' ' ')"
+    fail "Capy 启动失败，请查看日志目录 $STATE_DIR/logs。原因：$detail"
+  fi
+  return 0
+}
+
+case "${1:-}" in
+  start)
+    do_start
+    exit $?
+    ;;
+  stop)
+    bash "$GUI/stop.sh" >/dev/null 2>&1
+    exit 0
+    ;;
+  status)
+    bash "$GUI/status.sh" >/dev/null 2>&1
+    rc=$?
+    case $rc in
+      0) exit 0 ;;
+      3) exit 3 ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  *)
+    fail "不支持的操作：${1:-}"
+    ;;
+esac

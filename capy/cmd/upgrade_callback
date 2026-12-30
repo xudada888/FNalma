@@ -1,0 +1,8 @@
+#!/bin/bash
+# Capy 升级完成：清除首次启动标记与权限处理标记，下次启动重新校验运行环境（保留用户数据）
+set -u
+if [ -n "${TRIM_PKGVAR:-}" ]; then
+  rm -f "$TRIM_PKGVAR/runtime/bootstrap.done" 2>/dev/null || true
+  rm -f "$TRIM_PKGVAR"/.prepared-* 2>/dev/null || true
+fi
+exit 0

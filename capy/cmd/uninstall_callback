@@ -1,0 +1,13 @@
+#!/bin/bash
+# Capy 卸载后：默认保留用户数据（$TRIM_PKGHOME），仅当卸载向导里选择了「删除全部用户数据」才删除
+set -u
+if [ "${wizard_keep_userdata:-keep}" = "delete" ]; then
+  if [ -n "${TRIM_PKGHOME:-}" ] && [ -d "$TRIM_PKGHOME" ]; then
+    rm -rf "$TRIM_PKGHOME"/data "$TRIM_PKGHOME"/home 2>/dev/null || true
+  fi
+fi
+# 运行时缓存（解包出的 sysroot / 桌面端）始终清理，不涉及用户数据
+if [ -n "${TRIM_PKGVAR:-}" ] && [ -d "$TRIM_PKGVAR" ]; then
+  rm -rf "$TRIM_PKGVAR/runtime" "$TRIM_PKGVAR/gui" "$TRIM_PKGVAR/fontcache" "$TRIM_PKGVAR/logs" 2>/dev/null || true
+fi
+exit 0

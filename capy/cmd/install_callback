@@ -1,0 +1,4 @@
+#!/bin/bash
+# Capy 安装完成：安装阶段不做重活（不联网、不需 root）。
+# 运行环境（Xvfb/noVNC/Electron 运行库与桌面端本体）在「首次启动」时由 cmd/main 离线部署。
+exit 0

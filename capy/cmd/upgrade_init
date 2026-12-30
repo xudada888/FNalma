@@ -1,0 +1,7 @@
+#!/bin/bash
+# Capy 升级前：先停掉正在运行的实例
+set -u
+if [ -n "${TRIM_APPDEST:-}" ] && [ -f "$TRIM_APPDEST/runtime/gui/stop.sh" ]; then
+  bash "$TRIM_APPDEST/runtime/gui/stop.sh" >/dev/null 2>&1 || true
+fi
+exit 0

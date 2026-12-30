@@ -1,0 +1,14 @@
+{
+  ".url": {
+    "capy.main": {
+      "title": "Capy",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/capy",
+      "gatewaySocket": "app.sock",
+      "url": "/app/capy",
+      "allUsers": true
+    }
+  }
+}
