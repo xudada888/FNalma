@@ -59,7 +59,7 @@ manifest 的 `platform` 匹配设备）：
   - `hermes` 需要 Python 3.14 + uv，暂不自动化（`hermesagent.com/install.sh`）。
 - 注意：Alma 界面里「编程智能体」的**一键安装**现在覆盖全部 10 个 kind
   （claude/codex/pi/omp/amp/opencode/devin/hermes/agy/grok）。包内的 Go 服务端
-  （`go/alma-server`）来自上游 `v0.4.3193` 的极小补丁（见
+  （`go/alma-server`）来自上游 `v0.4.3256` 的极小补丁（见
   `fnos/patches/README.md`）：配方指向本包自带的本地脚本镜像
   `http://127.0.0.1:23003/install/<kind>.sh`（`cmd/main` 启动
   `app/agent-mirror.mjs` 提供），脚本从国内可直连源安装（npm 系走 npmmirror，
@@ -100,8 +100,8 @@ python3 fnos/build.py --arch all
 python3 fnos/build.py --arch x86
 python3 fnos/build.py --arch arm
 
-# 指定版本（默认 0.4.3193）
-python3 fnos/build.py --arch all --version 0.4.3193
+# 指定版本（默认 0.4.3256）
+python3 fnos/build.py --arch all --version 0.4.3256
 ```
 
 输出：`fnos/dist/alma-<version>-<x86|arm|all>.fpk`（已签名）。
@@ -122,7 +122,7 @@ python3 fnos/build.py --arch all --version 0.4.3193
 ## 校验
 
 ```sh
-python3 fnos/verify.py fnos/dist/alma-0.4.3193-x86.fpk
+python3 fnos/verify.py fnos/dist/alma-0.4.3256-x86.fpk
 ```
 
 校验：外层布局、manifest 字段（中文简介/官网/原作者链接）、

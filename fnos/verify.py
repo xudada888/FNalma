@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify a complete offline Alma fnOS (飞牛 NAS) .fpk.
 
-    python3 fnos/verify.py fnos/dist/alma-0.4.3193-x86.fpk
+    python3 fnos/verify.py fnos/dist/alma-0.4.3256-x86.fpk
 
 Checks the fnOS package contract (outer layout, manifest fields/copy,
 checksum, lifecycle scripts, config JSON, icons, UI entry, developer

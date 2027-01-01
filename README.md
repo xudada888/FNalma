@@ -6,7 +6,7 @@
 - **开发者（原作者）**：yetone — [yetone/alma](https://github.com/yetone/alma)
 - **发布者**：许大大
 - **官网**：[alma.now](https://alma.now)
-- **运行时版本**：官方 `alma-server` `0.4.3193`（未修改官方前端与服务端主体，Node 运行时、Go 服务端、Web UI 全部来自官方发行包）
+- **运行时版本**：官方 `alma-server` `0.4.3256`（未修改官方前端与服务端主体，Node 运行时、Go 服务端、Web UI 全部来自官方发行包）
 - **平台**：飞牛 fnOS，`platform=all` 通用包可同时携带 x86_64 与 aarch64 两套运行时，启动时按 `uname -m` 自动识别；也可分别构建 `x86` / `arm` 单架构包
 
 > 本仓库只包含 fpk 的打包源码（Python 构建/校验脚本、生命周期脚本、反代、智能体国内源安装脚本与 Go 服务端补丁说明）。
@@ -48,7 +48,7 @@ fnos/
 Alma 官方的一键安装脚本来自 `claude.ai`、`chatgpt.com`、`opencode.ai` 等地址，在中国大陆/香港会被地区限制或连接重置。本包做了两层适配：
 
 1. **npm 国内源**：`cmd/main` 启动时导出 `NPM_CONFIG_REGISTRY=https://registry.npmmirror.com`（可用同名环境变量覆盖），Alma 通过 npm/npx 安装 ACP 智能体时直接走国内镜像。
-2. **本地镜像补丁**：`patches/agent-recipes-mirror.patch` 对上游 `v0.4.3193` 的 `server-go/internal/herdr` 做了最小改动：
+2. **本地镜像补丁**：`patches/agent-recipes-mirror.patch` 对上游 `v0.4.3256` 的 `server-go/internal/herdr` 做了最小改动：
    - `AgentRecipes` 覆盖全部 10 个编程智能体（claude、codex、pi、omp、amp、opencode、devin、hermes、agy、grok），`SHURL` 全部指向 `http://127.0.0.1:23003/install/<kind>.sh`；
    - 列表不再只显示「已安装或可安装」的 5 个，10 个智能体全部可见；
    - 安装脚本由包内 `app/agent-mirror.mjs` 提供，实际从国内可直连源安装：npm 系走 `registry.npmmirror.com`，`devin` 走 `static.devin.ai`，`agy` 走官方 Google Cloud Run manifest，`hermes` 走 `hermesagent.com`（需 Python/uv，未自动化）。
@@ -75,8 +75,8 @@ python3 fnos/build.py --arch all
 python3 fnos/build.py --arch x86
 python3 fnos/build.py --arch arm
 
-# 指定官方运行时版本（默认 0.4.3193）
-python3 fnos/build.py --arch all --version 0.4.3193
+# 指定官方运行时版本（默认 0.4.3256）
+python3 fnos/build.py --arch all --version 0.4.3256
 ```
 
 产物输出到 `fnos/dist/alma-<version>-<x86|arm|all>.fpk`。
@@ -102,7 +102,7 @@ python3 fnos/build.py --arch all --version 0.4.3193
 ## 校验
 
 ```sh
-python3 fnos/verify.py fnos/dist/alma-0.4.3193-all.fpk
+python3 fnos/verify.py fnos/dist/alma-0.4.3256-all.fpk
 ```
 
 `verify.py` 会检查：外层布局、manifest 字段（中文简介、官网、原作者链接、`platform`）、`checksum = md5(app.tgz)`、`META-INF/` 签名与 `checksums.json` 内全部 sha256、9 个生命周期脚本、`config/*` JSON、图标 64/256、UI 入口与端口、`app.tgz` 结构且不含旧的 `bootstrap.sh`、各架构 `runtime/node` 与 `go/alma-server` 的 ELF 机器类型与 `platform` 一致（`all` 必须同时含 x86_64 与 aarch64）、`cmd/main` 的 `uname -m` 选择逻辑与 `NPM_CONFIG_REGISTRY`/内置 npm/`alma-agents` 配置、Go 服务端补丁标记等。
@@ -127,5 +127,6 @@ python3 fnos/verify.py fnos/dist/alma-0.4.3193-all.fpk
 - 上游项目：[yetone/alma](https://github.com/yetone/alma)
 - 官方发行包：[yetone/alma-releases](https://github.com/yetone/alma-releases)
 - 官网：[alma.now](https://alma.now)
+- 更新说明：[CHANGELOG.md](CHANGELOG.md)
 - 包内详细说明：[fnos/README.md](fnos/README.md)
 - Go 服务端补丁说明：[fnos/patches/README.md](fnos/patches/README.md)

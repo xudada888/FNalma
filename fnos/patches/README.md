@@ -1,7 +1,7 @@
 # Patched Go server: all agents installable from domestic sources
 
 The fnOS package replaces the official `go/alma-server` with a build of the
-upstream `yetone/alma` `v0.4.3193` source with a minimal patch
+upstream `yetone/alma` `v0.4.3256` source with a minimal patch
 (`agent-recipes-mirror.patch`), so Alma's "编程智能体" page offers every agent
 Alma supports and installs them from sources reachable in mainland China
 instead of the region-blocked vendor URLs.
@@ -17,7 +17,7 @@ instead of the region-blocked vendor URLs.
 - `server-go/internal/herdr/g57idle.go` — the idle-state `installable` list
   names all 10 kinds.
 
-Everything else (API, UI, version string `0.4.3193`) is unchanged.
+Everything else (API, UI, version string `0.4.3256`) is unchanged.
 
 ## Install sources per agent (scripts in `app/agent-scripts/`)
 
@@ -42,15 +42,15 @@ same list from a shell.
 ## How the binaries were built
 
 ```sh
-git clone --depth 1 --branch v0.4.3193 --filter=blob:none --sparse https://github.com/yetone/alma.git
+git clone --depth 1 --branch v0.4.3256 --filter=blob:none --sparse https://github.com/yetone/alma.git
 cd alma/server-go && git sparse-checkout set server-go
 git apply fnos/patches/agent-recipes-mirror.patch   # from the repo root
 cd server-go
 # Go 1.26.0, GOPROXY=https://goproxy.cn,direct
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
-  -ldflags="-s -w -X main.buildVersion=0.4.3193" -o alma-server-amd64 ./cmd/alma-server
+  -ldflags="-s -w -X main.buildVersion=0.4.3256" -o alma-server-amd64 ./cmd/alma-server
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
-  -ldflags="-s -w -X main.buildVersion=0.4.3193" -o alma-server-arm64 ./cmd/alma-server
+  -ldflags="-s -w -X main.buildVersion=0.4.3256" -o alma-server-arm64 ./cmd/alma-server
 ```
 
 `fnos/build.py` replaces `app/server/<arch>/go/alma-server` with
